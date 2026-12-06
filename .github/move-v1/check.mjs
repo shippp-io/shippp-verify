@@ -1,11 +1,13 @@
-// The first job of move-v1.yml: whether a commit may become v1.
+// The first job of move-v1.yml: whether a commit may become v1, or v1-drill
+// on a practice run.
 //
 // It refuses, with one line saying what to do, unless the run was started
-// from main, and then unless the commit is written as 40 lowercase
-// hexadecimal characters, is in this repository, is on main, and this
-// repository's own tests (self-test.yml, job `test`) passed on it, in a run
-// for a push to main. Nothing here moves anything: it reads git and GitHub's
-// account of the runs, and hands the commit on.
+// from main, then unless the tag is exactly v1 or v1-drill, and then unless
+// the commit is written as 40 lowercase hexadecimal characters, is in this
+// repository, is on main, and this repository's own tests (self-test.yml, job
+// `test`) passed on it, in a run for a push to main. Nothing here moves
+// anything: it reads git and GitHub's account of the runs, and hands the
+// commit and the tag on.
 //
 // Node's own modules only: nothing is installed for this job.
 import { spawnSync } from "node:child_process";
@@ -27,6 +29,25 @@ export function refRefusal(ref) {
   if (ref === MAIN_REF) return null;
   const shown = typeof ref === "string" && ref !== "" ? "`" + ref.slice(0, 120).replace(/[^\x20-\x7e]/g, "?") + "`" : "no ref";
   return "This run was started from " + shown + ", not main. Start Move v1 from main: leave Use workflow from on main.";
+}
+
+/** The only tags this workflow moves: the release tag, and its practice tag. */
+export const TAGS = Object.freeze(["v1", "v1-drill"]);
+
+/**
+ * Why this tag may not be moved, or null when it is exactly v1 or v1-drill.
+ * Nothing is trimmed, lowered or read as a ref: `V1`, `v1 `, `refs/tags/v1`
+ * and every other spelling are refused as they are.
+ */
+export function tagRefusal(tag) {
+  if (typeof tag === "string" && TAGS.includes(tag)) return null;
+  const shown = typeof tag === "string" && tag !== "" ? "`" + tag.slice(0, 80).replace(/[^\x20-\x7e]/g, "?") + "`" : "empty";
+  return "The tag to move must be exactly v1-drill or v1, and it was " + shown + ". Run Move v1 again and pick v1-drill or v1 in `tag`.";
+}
+
+/** The heading of a refusal: the tag that was not moved, once it is one of the two, and otherwise no tag. */
+export function notMoved(tag) {
+  return tagRefusal(tag) === null ? tag + " was not moved" : "No tag was moved";
 }
 
 /** The workflow whose run has to have passed, and the job in it. */
@@ -129,7 +150,7 @@ async function ask(path) {
 
 class Refused extends Error {}
 
-/** Where v1 points in this checkout, which fetched every tag. Null when there is no v1. */
+/** Where a tag points in this checkout, which fetched every tag. Null when there is no such tag. */
 export function tagCommit(cwd, tag) {
   const r = git(cwd, ["rev-parse", "--verify", "--quiet", "refs/tags/" + tag + "^{commit}"]);
   return r.ok && COMMIT.test(r.out) ? r.out : null;
@@ -137,10 +158,43 @@ export function tagCommit(cwd, tag) {
 
 const cell = (text) => String(text).replace(/[\u0000-\u001f\u007f|]/g, " ").slice(0, 200);
 
+/**
+ * What the check writes on the run's page once it passes: the tag, the
+ * commit, and where that tag points now (`now`, null when it does not exist)
+ * and will point after.
+ */
+export function checkSummary({ tag, commit, subject, author, date, passedRun, now }) {
+  return [
+    "### Move " + tag + " to " + commit,
+    "",
+    "| | |",
+    "| --- | --- |",
+    "| Tag | `" + tag + "` |",
+    "| Commit | `" + commit + "` |",
+    "| Subject | " + cell(subject) + " |",
+    "| Author | " + cell(author) + " |",
+    "| Date | " + cell(date) + " |",
+    "| Tests passed | " + cell(passedRun) + " |",
+    "| " + tag + " now | " + (now ? "`" + now + "`" : "no " + tag + " yet") + " |",
+    "| " + tag + " after | `" + commit + "` |",
+    "",
+    now === commit
+      ? tag + " already points at this commit; approving changes nothing."
+      : tag === "v1"
+        ? "Approving the `move` job moves v1, and every project that calls `@v1` runs this commit next."
+        : "Approving the `move` job moves " + tag + ", the practice tag. No project calls it, so no project's check changes.",
+  ];
+}
+
 async function main() {
   // First, before anything else is read: the branch the run was started from.
   const refusedRef = refRefusal(process.env.RUN_REF);
   if (refusedRef) throw new Refused(refusedRef);
+
+  // Then the tag: v1 or v1-drill, exactly, and nothing else.
+  const tag = process.env.TAG ?? "";
+  const refusedTag = tagRefusal(tag);
+  if (refusedTag) throw new Refused(refusedTag);
 
   const commit = process.env.COMMIT ?? "";
   const cwd = process.cwd();
@@ -159,32 +213,20 @@ async function main() {
   if (refusedJob) throw new Refused(refusedJob);
 
   const [subject, author, date] = git(cwd, ["log", "-1", "--format=%s%n%an%n%cI", commit]).out.split("\n");
-  const now = tagCommit(cwd, "v1");
-  const lines = [
-    "### Move v1 to " + commit,
-    "",
-    "| | |",
-    "| --- | --- |",
-    "| Commit | `" + commit + "` |",
-    "| Subject | " + cell(subject) + " |",
-    "| Author | " + cell(author) + " |",
-    "| Date | " + cell(date) + " |",
-    "| Tests passed | " + cell(run.html_url) + " |",
-    "| v1 now | " + (now ? "`" + now + "`" : "no v1 yet") + " |",
-    "| v1 after | `" + commit + "` |",
-    "",
-    now === commit ? "v1 already points at this commit; approving changes nothing." : "Approving the `move` job moves v1, and every project that calls `@v1` runs this commit next.",
-  ];
+  // Where the tag being moved points now: that tag, not the other one.
+  const now = tagCommit(cwd, tag);
+  const lines = checkSummary({ tag, commit, subject, author, date, passedRun: run.html_url, now });
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "commit=" + commit + "\n");
-  console.log("Commit " + commit + " is on main and its tests passed: " + run.html_url);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, "commit=" + commit + "\n" + "tag=" + tag + "\n");
+  console.log("Commit " + commit + " is on main and its tests passed: " + run.html_url + ". " + tag + " may move to it.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
     const why = err instanceof Refused ? err.message : "The check stopped before it had an answer. Run it again.";
-    console.log("::error title=v1 was not moved::" + why);
-    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### v1 was not moved\n\n" + why + "\n");
+    const title = notMoved(process.env.TAG);
+    console.log("::error title=" + title + "::" + why);
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### " + title + "\n\n" + why + "\n");
     process.exitCode = 1;
   });
 }

@@ -226,26 +226,38 @@ approves it.
 
 1. **The owner starts it.** In this repository's Actions tab, the owner
    clicks **Move v1**, then **Run workflow**, leaves **Use workflow from** on
-   `main`, pastes the full 40-character commit on `main` into `commit`, and
-   runs it. Nothing else starts it: no push, timer or pull request.
+   `main`, picks `v1` in `tag`, pastes the full 40-character commit on `main`
+   into `commit`, and runs it. Nothing else starts it: no push, timer or pull
+   request. `tag` offers `v1-drill` and `v1` and starts on `v1-drill`, so a
+   run started without picking moves only the practice tag.
 2. **The first job checks it.** The `check` job moves nothing. It refuses
-   first unless the run was started from `main`. Then the commit must be 40
+   first unless the run was started from `main`, then unless the tag is
+   exactly `v1` or `v1-drill`. Then the commit must be 40
    lowercase hexadecimal characters, be in this repository, be on `main`,
    and have passed this repository's tests (`self-test.yml`, job `test`) in a
    run for a push to `main`. Otherwise the run stops there, saying what to
    do, and there is nothing to approve. When it passes, the run, named
-   `Move v1 to <commit>`, shows the commit, its subject, author and date, the
-   CI run in which its tests passed, and where v1 points now and will point
-   after.
+   `Move <tag> to <commit>`, shows the tag, the commit, its subject, author
+   and date, the CI run in which its tests passed, and where that tag points
+   now and will point after.
 3. **The owner approves it.** The `move` job runs only for a run started from
    `main`, and waits in the `move-v1` environment. The owner clicks **Review
    deployments**, ticks `move-v1` and approves.
-4. **The second job moves v1 and reads it back.** The `move` job signs in as
-   the one GitHub App the tag rule lets move v1, with a token for this
-   repository alone that can write its contents and nothing else and is
-   hidden from the log. It checks again that the commit is on `main`, pushes
-   it to `refs/tags/v1` and no other ref, reads v1 back from GitHub, and fails
-   unless v1 is that commit.
+4. **The second job moves the tag and reads it back.** The `move` job checks
+   the tag again, then signs in as the one GitHub App the tag rule lets move
+   `v1` and `v1-drill`, with a token for this repository alone that can write
+   its contents and nothing else and is hidden from the log. It checks again
+   that the commit is on `main`, pushes it to `refs/tags/v1` or
+   `refs/tags/v1-drill`, the one tag picked, and no other ref, reads that tag
+   back from GitHub, and fails unless it is that commit.
+
+**Practice run.** To see the whole path work without touching `v1`, run
+**Move v1** with `v1-drill` in `tag` and a commit on `main` in `commit`,
+approve it, and see `v1-drill` move: the run's page shows where it was before
+and where it is after. Then run it again with the commit `v1-drill` pointed at
+before, approve, and it is back. It is the same workflow, the same check, the
+same approval and the same app as the real move; only the tag differs. The
+real move picks `v1`.
 
 - **What else can move v1.** Nothing. A tag rule refuses every other mover:
   creating, moving and deleting `v1` and `v1-drill` is refused to everyone

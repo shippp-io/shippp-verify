@@ -12,9 +12,15 @@
 //     its signature checked with the public key;
 //   - the workflow itself, read as text, because the file is what GitHub runs.
 //
+// The same button moves the practice tag, v1-drill, when the owner picks it
+// in `tag`: the same check, the same approval and the same app. Here, too:
+// which tags it may move, held as a rule, in each script run as its own
+// process, and in the workflow's text.
+//
 // What this cannot show: that GitHub answers the API calls as written here,
 // that the move-v1 environment waits for the owner, and that the tag rule
-// refuses every other mover. Only a run on GitHub shows those.
+// refuses every other mover and lets the app move both tags. Only a run on
+// GitHub shows those.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -23,8 +29,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { COMMIT, MAIN_REF, ciRefusal, gitRefusal, jobRefusal, refRefusal, tagCommit } from "../.github/move-v1/check.mjs";
-import { REF, appJwt, v1From } from "../.github/move-v1/move.mjs";
+import { COMMIT, MAIN_REF, TAGS, checkSummary, ciRefusal, gitRefusal, jobRefusal, notMoved, refRefusal, tagCommit, tagRefusal } from "../.github/move-v1/check.mjs";
+import { REFS, appJwt, moveSummary, refFor, tagFrom } from "../.github/move-v1/move.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, "..");
@@ -137,6 +143,65 @@ test("a run started from another branch, a tag, or no ref at all is refused, say
   assert.match(refRefusal(""), /started from no ref/);
 });
 
+// ── the rule on which tag may move ─────────────────────────────────────────
+
+/** Spellings that are not exactly v1 or v1-drill, each of which must be refused. */
+const NOT_A_TAG = [
+  "",
+  "V1",
+  "v1 ",
+  " v1",
+  "v1\n",
+  "v2",
+  "v1.0",
+  "v1-drill ",
+  "V1-DRILL",
+  "v1-drill/x",
+  "v1/x",
+  "refs/tags/v1",
+  "refs/tags/v1-drill",
+  "tags/v1",
+  "v1-drill2",
+  "v1-dril",
+  "main",
+  "refs/heads/main",
+  "--all",
+  ":refs/tags/v1",
+  "v1:refs/heads/main",
+  "__proto__",
+  "constructor",
+  "toString",
+  undefined,
+  null,
+  1,
+  ["v1"],
+];
+
+test("the tag rule passes exactly v1 and v1-drill", () => {
+  assert.deepEqual([...TAGS], ["v1", "v1-drill"]);
+  assert.ok(Object.isFrozen(TAGS));
+  assert.equal(tagRefusal("v1"), null);
+  assert.equal(tagRefusal("v1-drill"), null);
+  assert.equal(refFor("v1"), "refs/tags/v1");
+  assert.equal(refFor("v1-drill"), "refs/tags/v1-drill");
+});
+
+test("the tag rule refuses every other spelling with one line saying to pick v1-drill or v1, and no ref is made for one", () => {
+  for (const tag of NOT_A_TAG) {
+    const said = tagRefusal(tag);
+    assert.equal(typeof said, "string", JSON.stringify(tag));
+    assert.match(said, /^The tag to move must be exactly v1-drill or v1, and it was .+\. Run Move v1 again and pick v1-drill or v1 in `tag`\.$/, JSON.stringify(tag));
+    assert.doesNotMatch(said, /\n/, "one line, whatever the tag held");
+    assert.equal(refFor(tag), null, JSON.stringify(tag));
+    assert.equal(notMoved(tag), "No tag was moved", JSON.stringify(tag));
+  }
+  assert.match(tagRefusal(""), /and it was empty\./);
+  assert.match(tagRefusal("V1"), /and it was `V1`\./);
+  assert.match(tagRefusal("refs/tags/v1"), /and it was `refs\/tags\/v1`\./);
+  assert.equal(notMoved("v1"), "v1 was not moved");
+  assert.equal(notMoved("v1-drill"), "v1-drill was not moved");
+});
+
 // ── the check's git rules ──────────────────────────────────────────────────
 
 test("a commit on main passes the git part of the check, the newest and an older one", () => {
@@ -180,8 +245,8 @@ test("anything but 40 lowercase hexadecimal characters is refused before git is 
   assert.match(repo.second, COMMIT);
 });
 
-/** The check as the workflow runs it: its own process, in the checkout. */
-function runCheck(cwd, commit, ref = MAIN_REF) {
+/** The check as the workflow runs it: its own process, in the checkout. The tag is v1 unless a test picks another. */
+function runCheck(cwd, commit, ref = MAIN_REF, tag = "v1") {
   const out = path.join(folder("out"), "output.txt");
   const summary = path.join(folder("out"), "summary.md");
   const env = {
@@ -189,6 +254,7 @@ function runCheck(cwd, commit, ref = MAIN_REF) {
     HOME: process.env.HOME,
     RUN_REF: ref,
     COMMIT: commit,
+    TAG: tag,
     GITHUB_OUTPUT: out,
     GITHUB_STEP_SUMMARY: summary,
     GITHUB_REPOSITORY: "acme/shippp-verify",
@@ -238,6 +304,73 @@ test("run from another branch or a tag, the check refuses first, before git, eve
     assert.equal(run.said, "", "no commit is handed on");
     assert.match(run.summary, /^### v1 was not moved\n\nThis run was started from /);
   }
+});
+
+test("run with a tag that is not exactly v1 or v1-drill, the check refuses it after the ref and before git, and hands nothing on", () => {
+  const repo = repository();
+  for (const tag of ["", "V1", "v1 ", "v2", "refs/tags/v1", "v1-drill/x"]) {
+    // A commit git would refuse as well: the tag is still what is said.
+    for (const commit of [repo.second, repo.side, "abc123"]) {
+      const run = runCheck(repo.dir, commit, MAIN_REF, tag);
+      assert.equal(run.code, 1, run.out);
+      assert.match(run.out, /^::error title=No tag was moved::The tag to move must be exactly v1-drill or v1, and it was .+\. Run Move v1 again and pick v1-drill or v1 in `tag`\.$/m, JSON.stringify(tag));
+      assert.equal(run.out.trim().split("\n").length, 1, "one line");
+      assert.doesNotMatch(run.out, /hexadecimal|not on main|not in this repository|GitHub answered|stopped before/, "the tag is refused before git or GitHub is asked");
+      assert.equal(run.said, "", "nothing is handed on");
+      assert.match(run.summary, /^### No tag was moved\n\nThe tag to move must be exactly/);
+    }
+  }
+  // A run from another branch is still refused for that first, whatever the tag.
+  const fromElsewhere = runCheck(repo.dir, repo.second, "refs/heads/side", "v2");
+  assert.match(fromElsewhere.out, /^::error title=No tag was moved::This run was started from `refs\/heads\/side`, not main\./m);
+  assert.doesNotMatch(fromElsewhere.out, /The tag to move/);
+});
+
+test("with v1-drill picked, the check runs the same rules and names v1-drill when it refuses", () => {
+  const repo = repository();
+  const notOnMain = runCheck(repo.dir, repo.side, MAIN_REF, "v1-drill");
+  assert.equal(notOnMain.code, 1, notOnMain.out);
+  assert.match(notOnMain.out, /^::error title=v1-drill was not moved::Commit [0-9a-f]{40} is not on main/m);
+  assert.match(notOnMain.summary, /^### v1-drill was not moved\n/);
+  assert.equal(notOnMain.said, "");
+  const fromElsewhere = runCheck(repo.dir, repo.second, "refs/tags/v1-drill", "v1-drill");
+  assert.match(fromElsewhere.out, /^::error title=v1-drill was not moved::This run was started from `refs\/tags\/v1-drill`, not main\./m);
+  // On main, it gets as far as asking GitHub about the tests, as for v1, and cannot pass without it.
+  const onMain = runCheck(repo.dir, repo.second, MAIN_REF, "v1-drill");
+  assert.equal(onMain.code, 1, onMain.out);
+  assert.match(onMain.out, /^::error title=v1-drill was not moved::The check stopped before it had an answer/m);
+  assert.equal(onMain.said, "");
+});
+
+test("the check's page names the tag picked and where that tag points, not the other one", () => {
+  const repo = repository();
+  git(repo.dir, "tag", "v1-drill", repo.second);
+  assert.equal(tagCommit(repo.dir, "v1"), repo.first);
+  assert.equal(tagCommit(repo.dir, "v1-drill"), repo.second);
+  const facts = { commit: repo.first, subject: "first", author: "Test", date: "2026-12-01T10:00:00Z", passedRun: "https://github.com/acme/shippp-verify/actions/runs/101" };
+
+  const drill = checkSummary({ ...facts, tag: "v1-drill", now: tagCommit(repo.dir, "v1-drill") }).join("\n");
+  assert.match(drill, /^### Move v1-drill to [0-9a-f]{40}$/m);
+  assert.match(drill, /^\| Tag \| `v1-drill` \|$/m);
+  assert.ok(drill.includes("| v1-drill now | `" + repo.second + "` |"));
+  assert.ok(drill.includes("| v1-drill after | `" + repo.first + "` |"));
+  assert.doesNotMatch(drill, /\| v1 (now|after)/);
+  assert.doesNotMatch(drill, /every project that calls/);
+  assert.match(drill, /moves v1-drill, the practice tag\. No project calls it/);
+
+  const real = checkSummary({ ...facts, commit: repo.second, tag: "v1", now: tagCommit(repo.dir, "v1") }).join("\n");
+  assert.match(real, /^### Move v1 to [0-9a-f]{40}$/m);
+  assert.ok(real.includes("| v1 now | `" + repo.first + "` |"));
+  assert.ok(real.includes("| v1 after | `" + repo.second + "` |"));
+  assert.match(real, /every project that calls `@v1` runs this commit next/);
+
+  const already = checkSummary({ ...facts, commit: repo.second, tag: "v1-drill", now: repo.second }).join("\n");
+  assert.match(already, /v1-drill already points at this commit; approving changes nothing\./);
+  const none = checkSummary({ ...facts, tag: "v1-drill", now: null }).join("\n");
+  assert.match(none, /^\| v1-drill now \| no v1-drill yet \|$/m);
+  // The script reads where the picked tag points, by that name.
+  assert.match(CHECK_SCRIPT, /const now = tagCommit\(cwd, tag\);/);
+  assert.doesNotMatch(CHECK_SCRIPT, /tagCommit\(cwd, "/);
 });
 
 test("a commit on main gets past git to the question about its tests, which it cannot answer without GitHub", () => {
@@ -396,28 +529,38 @@ test("the app's token is also made from a PKCS#8 key, and the time defaults to n
   assert.equal(crypto.verify("RSA-SHA256", Buffer.from(h + "." + c), publicKey, Buffer.from(s, "base64url")), true);
 });
 
-test("where v1 points is read from git ls-remote, through a tag object to its commit", () => {
+test("where a tag points is read from git ls-remote, through a tag object to its commit, and only that tag", () => {
   const a = "a".repeat(40);
   const b = "b".repeat(40);
-  assert.equal(v1From(`${a}\trefs/tags/v1\n`), a);
-  assert.equal(v1From(`${a}\trefs/tags/v1\n${b}\trefs/tags/v1^{}\n`), b);
-  assert.equal(v1From(`${a}\trefs/tags/v1-drill\n`), null);
-  assert.equal(v1From(""), null);
+  const c = "c".repeat(40);
+  assert.equal(tagFrom(`${a}\trefs/tags/v1\n`, REFS.v1), a);
+  assert.equal(tagFrom(`${a}\trefs/tags/v1\n${b}\trefs/tags/v1^{}\n`, REFS.v1), b);
+  assert.equal(tagFrom(`${a}\trefs/tags/v1-drill\n`, REFS.v1), null);
+  assert.equal(tagFrom(`${a}\trefs/tags/v1-drill\n`, REFS["v1-drill"]), a);
+  assert.equal(tagFrom(`${c}\trefs/tags/v1\n${a}\trefs/tags/v1-drill\n${b}\trefs/tags/v1-drill^{}\n`, REFS["v1-drill"]), b);
+  assert.equal(tagFrom(`${a}\trefs/tags/v1\n`, REFS["v1-drill"]), null);
+  assert.equal(tagFrom("", REFS.v1), null);
 });
 
-test("v1 is read back from a real remote as git ls-remote prints it", () => {
+test("both tags are read back from a real remote as git ls-remote prints them", () => {
   const repo = repository();
-  const r = spawnSync("git", ["ls-remote", repo.origin, REF, REF + "^{}"], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(v1From(r.stdout), repo.first);
+  git(repo.dir, "push", "-q", "origin", repo.second + ":refs/tags/v1-drill");
+  for (const [ref, at] of [
+    [REFS.v1, repo.first],
+    [REFS["v1-drill"], repo.second],
+  ]) {
+    const r = spawnSync("git", ["ls-remote", repo.origin, ref, ref + "^{}"], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(tagFrom(r.stdout, ref), at, ref);
+  }
 });
 
-/** The move as the workflow runs it, without GitHub: it must stop before reaching for it. */
+/** The move as the workflow runs it, without GitHub: it must stop before reaching for it. The tag is v1 unless a test picks another. */
 function runMove(cwd, env) {
   const summary = path.join(folder("out"), "summary.md");
   const r = spawnSync(process.execPath, [path.join(ROOT, ".github/move-v1/move.mjs")], {
     cwd,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_STEP_SUMMARY: summary, GITHUB_REPOSITORY: "acme/shippp-verify", GITHUB_API_URL: "http://127.0.0.1:9", ...env },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_STEP_SUMMARY: summary, GITHUB_REPOSITORY: "acme/shippp-verify", GITHUB_API_URL: "http://127.0.0.1:9", TAG: "v1", ...env },
     encoding: "utf8",
   });
   return { code: r.status, out: r.stdout + r.stderr, summary: fs.existsSync(summary) ? fs.readFileSync(summary, "utf8") : "" };
@@ -432,6 +575,59 @@ test("the move refuses a commit that is not on main, before it makes any token, 
   assert.doesNotMatch(run.out, /add-mask/, "no token was made");
   holdsNoKeyLine(pem, run.out, run.summary);
   assert.equal(git(repo.origin, "rev-parse", "refs/tags/v1"), repo.first);
+});
+
+test("the move refuses a tag that is not exactly v1 or v1-drill first, before any setting is read or any token made, and moves nothing", () => {
+  const repo = repository();
+  git(repo.dir, "push", "-q", "origin", repo.first + ":refs/tags/v1-drill");
+  const pem = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" });
+  for (const tag of ["", "V1", "v1 ", "v2", "refs/tags/v1", "v1-drill/x", "refs/heads/main", "__proto__"]) {
+    // Everything else it needs is there, and the commit is on main: only the tag is wrong.
+    const run = runMove(repo.dir, { TAG: tag, COMMIT: repo.second, V1_MOVER_APP_ID: "123", V1_MOVER_PRIVATE_KEY: pem });
+    assert.equal(run.code, 1, run.out);
+    assert.match(run.out, /^::error title=No tag was moved::The tag to move must be exactly v1-drill or v1, and it was .+\.( Run Move v1 again and pick v1-drill or v1 in `tag`\.)$/m, JSON.stringify(tag));
+    assert.equal(run.out.trim().split("\n").length, 1, "one line");
+    assert.doesNotMatch(run.out, /add-mask/, "no token was made");
+    assert.doesNotMatch(run.out, /stopped before|GitHub answered|V1_MOVER/, "refused before the settings or GitHub");
+    assert.match(run.summary, /^### No tag was moved\n/);
+    holdsNoKeyLine(pem, run.out, run.summary);
+  }
+  // With no TAG at all, the same.
+  const env = { COMMIT: repo.second, V1_MOVER_APP_ID: "123", V1_MOVER_PRIVATE_KEY: pem };
+  const unset = spawnSync(process.execPath, [path.join(ROOT, ".github/move-v1/move.mjs")], {
+    cwd: repo.dir,
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_REPOSITORY: "acme/shippp-verify", GITHUB_API_URL: "http://127.0.0.1:9", ...env },
+    encoding: "utf8",
+  });
+  assert.equal(unset.status, 1);
+  assert.match(unset.stdout, /^::error title=No tag was moved::The tag to move must be exactly v1-drill or v1, and it was empty\./m);
+  assert.doesNotMatch(unset.stdout + unset.stderr, /add-mask/);
+  assert.equal(git(repo.origin, "rev-parse", "refs/tags/v1"), repo.first);
+  assert.equal(git(repo.origin, "rev-parse", "refs/tags/v1-drill"), repo.first);
+});
+
+test("with v1-drill picked, the move runs the same steps: a commit off main is refused before a token, and a good one gets as far as the token", () => {
+  const repo = repository();
+  git(repo.dir, "push", "-q", "origin", repo.first + ":refs/tags/v1-drill");
+  const pem = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs1", format: "pem" });
+  const off = runMove(repo.dir, { TAG: "v1-drill", COMMIT: repo.side, V1_MOVER_APP_ID: "123", V1_MOVER_PRIVATE_KEY: pem });
+  assert.equal(off.code, 1, off.out);
+  assert.match(off.out, /^::error title=v1-drill was not moved::Commit [0-9a-f]{40} is not on main/m);
+  assert.doesNotMatch(off.out, /add-mask/);
+  const on = runMove(repo.dir, { TAG: "v1-drill", COMMIT: repo.second, V1_MOVER_APP_ID: "123", V1_MOVER_PRIVATE_KEY: pem });
+  assert.equal(on.code, 1, on.out);
+  assert.match(on.out, /^::add-mask::/m, "the app's token was made, as for v1");
+  assert.match(on.out, /^::error title=v1-drill was not moved::/m);
+  holdsNoKeyLine(pem, off.out, off.summary, on.out, on.summary);
+  assert.equal(git(repo.origin, "rev-parse", "refs/tags/v1-drill"), repo.first);
+  assert.equal(git(repo.origin, "rev-parse", "refs/tags/v1"), repo.first);
+});
+
+test("the move's page names the tag it moved, before and after", () => {
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+  assert.deepEqual(moveSummary({ tag: "v1-drill", before: a, after: b }), ["### v1-drill moved", "", "| | |", "| --- | --- |", "| v1-drill before | `" + a + "` |", "| v1-drill after | `" + b + "` |"]);
+  assert.deepEqual(moveSummary({ tag: "v1", before: null, after: b }).slice(4), ["| v1 before | no v1 |", "| v1 after | `" + b + "` |"]);
 });
 
 test("the move says which setting is missing, and never prints the key", () => {
@@ -465,7 +661,7 @@ test("read the real file, and found its two jobs whole", () => {
   assert.match(MOVE, /node \.github\/move-v1\/move\.mjs/);
 });
 
-test("starts only by hand, from Run workflow, with one input: the commit, required, as text", () => {
+test("starts only by hand, from Run workflow, with two inputs: the commit, required, as text, and the tag, a choice of v1-drill or v1 that starts on v1-drill", () => {
   const on = CODE.slice(CODE.indexOf("\non:\n"), CODE.indexOf("\npermissions:"));
   assert.deepEqual(on.match(/^ {2}\w+:/gm), ["  workflow_dispatch:"]);
   assert.equal(
@@ -476,15 +672,27 @@ test("starts only by hand, from Run workflow, with one input: the commit, requir
       "      commit:\n" +
       "        description: The full 40-character commit on main to move v1 to\n" +
       "        required: true\n" +
-      "        type: string\n",
+      "        type: string\n" +
+      "      tag:\n" +
+      '        description: "The tag to move: v1-drill for a practice run, v1 for the real one"\n' +
+      "        required: true\n" +
+      "        type: choice\n" +
+      "        default: v1-drill\n" +
+      "        options:\n" +
+      "          - v1-drill\n" +
+      "          - v1\n",
   );
-  assert.deepEqual(on.match(/^ {6}[\w-]+:$/gm), ["      commit:"], "one input");
+  assert.deepEqual(on.match(/^ {6}[\w-]+:$/gm), ["      commit:", "      tag:"], "two inputs");
+  // The choice is the check's own list, and a slip picks the practice tag.
+  assert.deepEqual(on.match(/^ {10}- (.+)$/gm).map((l) => l.trim().slice(2)), ["v1-drill", "v1"]);
+  assert.deepEqual([...TAGS].sort(), ["v1", "v1-drill"]);
+  assert.match(on, /^ {8}default: v1-drill$/m);
   // Nothing else starts it: not a request to the API, a push, a timer or a pull request.
   assert.doesNotMatch(WORKFLOW, /repository_dispatch|client_payload|pull_request|schedule|workflow_run|workflow_call|\bpush:/);
 });
 
-test("the run is named after the commit, so it heads the page the owner approves on", () => {
-  assert.match(CODE, /^run-name: Move v1 to \$\{\{ inputs\.commit \}\}$/m);
+test("the run is named after the tag and the commit, so both head the page the owner approves on", () => {
+  assert.match(CODE, /^run-name: Move \$\{\{ inputs\.tag \}\} to \$\{\{ inputs\.commit \}\}$/m);
 });
 
 /** Every `run:` of the workflow, a one-line one or a block, as GitHub hands it to the shell. */
@@ -504,7 +712,7 @@ function runBlocks(text) {
   return blocks;
 }
 
-test("the commit and the ref reach the scripts only through env, never written into a run: line", () => {
+test("the commit, the tag and the ref reach the scripts only through env, never written into a run: line", () => {
   const blocks = runBlocks(WORKFLOW);
   assert.equal(blocks.length, 2, "the check's step and the move's step");
   for (const block of blocks) {
@@ -515,13 +723,21 @@ test("the commit and the ref reach the scripts only through env, never written i
   // The reader of blocks finds a block's lines too, so a block that held one would fail above.
   assert.deepEqual(runBlocks("    steps:\n      - run: |\n          echo ${{ inputs.commit }}\n      - name: x\n"), ["|\n          echo ${{ inputs.commit }}"]);
   // Where they do appear: the check's step's env, and the run's name.
-  assert.match(CHECK, /^ {8}env:\n {10}RUN_REF: \$\{\{ github\.ref \}\}\n {10}COMMIT: \$\{\{ inputs\.commit \}\}\n/m);
-  assert.equal(CODE.match(/\$\{\{\s*inputs\./g).length, 2, "run-name and the check's env");
+  assert.match(CHECK, /^ {8}env:\n {10}RUN_REF: \$\{\{ github\.ref \}\}\n {10}COMMIT: \$\{\{ inputs\.commit \}\}\n {10}TAG: \$\{\{ inputs\.tag \}\}\n/m);
+  assert.equal(CODE.match(/\$\{\{\s*inputs\./g).length, 4, "run-name's two and the check's env's two");
+  assert.equal(CODE.match(/\$\{\{\s*inputs\.tag/g).length, 2, "run-name and the check's env");
   assert.equal(CODE.match(/\$\{\{\s*github\.ref/g).length, 1, "the check's env");
 });
 
 test("the check refuses first unless the run is from main, and the move runs only for a run from main", () => {
   assert.match(CHECK_SCRIPT, /\nasync function main\(\) \{\n(?:\s*\/\/[^\n]*\n)*\s*const refusedRef = refRefusal\(process\.env\.RUN_REF\);\n\s*if \(refusedRef\) throw new Refused\(refusedRef\);\n/);
+  // The tag's rule comes right after the ref's, before the commit is read.
+  assert.match(
+    CHECK_SCRIPT,
+    /if \(refusedRef\) throw new Refused\(refusedRef\);\n\n(?:\s*\/\/[^\n]*\n)*\s*const tag = process\.env\.TAG \?\? "";\n\s*const refusedTag = tagRefusal\(tag\);\n\s*if \(refusedTag\) throw new Refused\(refusedTag\);\n\n\s*const commit = process\.env\.COMMIT/,
+  );
+  // The move checks the tag first of all, before any setting or token.
+  assert.match(MOVE_SCRIPT, /\nasync function main\(\) \{\n(?:\s*\/\/[^\n]*\n)*\s*const tag = process\.env\.TAG \?\? "";\n\s*const ref = refFor\(tag\);\n/);
   assert.match(MOVE, /^ {4}if: github\.ref == 'refs\/heads\/main'$/m);
   assert.doesNotMatch(CHECK, /^ {4}if:/m, "the check always runs, so a run from elsewhere is told why");
 });
@@ -556,12 +772,17 @@ test("the app's id and key reach the move job's one step, and nothing else does"
   assert.doesNotMatch(MOVE, /github\.token|GITHUB_TOKEN/);
 });
 
-test("the commit reaches each script as a value, never as text of a command", () => {
+test("the commit and the tag reach each script as values, never as text of a command", () => {
   assert.match(CHECK, /^ {10}COMMIT: \$\{\{ inputs\.commit \}\}$/m);
-  // The move takes the commit the check handed on, not the input.
+  assert.match(CHECK, /^ {10}TAG: \$\{\{ inputs\.tag \}\}$/m);
+  // The move takes the commit and the tag the check handed on, not the inputs.
   assert.match(MOVE, /^ {10}COMMIT: \$\{\{ needs\.check\.outputs\.commit \}\}$/m);
+  assert.match(MOVE, /^ {10}TAG: \$\{\{ needs\.check\.outputs\.tag \}\}$/m);
   assert.doesNotMatch(MOVE, /inputs\./);
-  assert.match(CHECK, /^ {6}commit: \$\{\{ steps\.check\.outputs\.commit \}\}$/m);
+  assert.deepEqual(MOVE.match(/\$\{\{[^}]*\}\}/g), ["${{ needs.check.outputs.commit }}", "${{ needs.check.outputs.tag }}", "${{ vars.V1_MOVER_APP_ID }}", "${{ secrets.V1_MOVER_PRIVATE_KEY }}"]);
+  assert.match(CHECK, /^ {4}outputs:\n {6}commit: \$\{\{ steps\.check\.outputs\.commit \}\}\n {6}tag: \$\{\{ steps\.check\.outputs\.tag \}\}\n {4}steps:/m);
+  // The check writes both outputs, and the tag only once it passed the rule.
+  assert.match(CHECK_SCRIPT, /"commit=" \+ commit \+ "\\n" \+ "tag=" \+ tag \+ "\\n"/);
   for (const line of CODE.split("\n").filter((l) => /^\s+run: /.test(l))) assert.doesNotMatch(line, /\$\{\{/, line);
 });
 
@@ -571,11 +792,17 @@ test("no action but the checkout, which keeps no credentials behind", () => {
   assert.equal(CODE.match(/fetch-depth: 0/g).length, 2);
 });
 
-test("the move pushes one ref, refs/tags/v1, and the scripts use nothing but Node's own modules", () => {
-  assert.equal(REF, "refs/tags/v1");
+test("the move pushes one ref, refs/tags/v1 or refs/tags/v1-drill, and the scripts use nothing but Node's own modules", () => {
+  assert.deepEqual({ ...REFS }, { v1: "refs/tags/v1", "v1-drill": "refs/tags/v1-drill" });
+  assert.ok(Object.isFrozen(REFS));
   const pushes = MOVE_SCRIPT.match(/\["push"[^\]]*\]/g);
-  assert.deepEqual(pushes, ['["push", "--force", "--porcelain", app.remote, commit + ":" + REF]']);
-  assert.doesNotMatch(MOVE_SCRIPT, /refs\/heads|refs\/tags\/(?!v1(?![\w-]))|--tags|--all|--mirror|--delete/);
+  assert.deepEqual(pushes, ['["push", "--force", "--porcelain", app.remote, commit + ":" + ref]']);
+  // `ref` is set once, from refFor, and the run stops when that is null.
+  assert.deepEqual(MOVE_SCRIPT.match(/\bconst ref = .*$/gm), ["const ref = refFor(tag);"]);
+  assert.match(MOVE_SCRIPT, /const ref = refFor\(tag\);\n\s*if \(ref === null\) throw new Refused\(tagRefusal\(tag\)\);\n/);
+  // Every ref the script names is one of the two tags.
+  assert.deepEqual([...new Set(MOVE_SCRIPT.match(/refs\/[\w/.-]+/g))].sort(), ["refs/tags/v1", "refs/tags/v1-drill"]);
+  assert.doesNotMatch(MOVE_SCRIPT, /refs\/heads|--tags|--all|--mirror|--delete/);
   assert.doesNotMatch(CHECK_SCRIPT, /\["push"/, "the check moves nothing");
   for (const script of [CHECK_SCRIPT, MOVE_SCRIPT]) {
     for (const [, from] of script.matchAll(/^import .* from "([^"]+)";$/gm)) assert.match(from, /^node:|^\.\/check\.mjs$/, from);
