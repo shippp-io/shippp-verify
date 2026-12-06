@@ -1,22 +1,30 @@
 // The second job of move-v1.yml, which runs only once the owner has approved
-// it on the run's page: moves v1 to the commit the first job checked.
+// it on the run's page: moves the tag the first job checked, v1 or its
+// practice tag v1-drill, to the commit the first job checked.
 //
-// The run's own token cannot move v1: the repository's tag rule lets one
-// actor do that, the GitHub App this job signs in as. This script makes a
-// token for that app that lasts an hour, can do one thing (write this
+// The run's own token cannot move either tag: the repository's tag rule lets
+// one actor do that, the GitHub App this job signs in as. This script checks
+// the tag again, before anything else, with the check's own rule. Then it
+// makes a token for that app that lasts an hour, can do one thing (write this
 // repository's contents) and reaches one repository, and masks it before
 // anything could print it. Then it checks once more that the commit is on
-// main, pushes that commit to refs/tags/v1 and nothing else, and reads v1
-// back from GitHub: the job passes only when v1 is that commit.
+// main, pushes that commit to that one tag and nothing else, and reads the
+// tag back from GitHub: the job passes only when the tag is that commit.
 //
 // Node's own modules only: nothing is installed for this job.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { COMMIT, git, gitRefusal } from "./check.mjs";
+import { COMMIT, git, gitRefusal, notMoved, tagRefusal } from "./check.mjs";
 
-/** The only ref this script ever writes. */
-export const REF = "refs/tags/v1";
+/** The only refs this script ever writes, one for each tag the check lets through. */
+export const REFS = Object.freeze({ v1: "refs/tags/v1", "v1-drill": "refs/tags/v1-drill" });
+
+/** The ref for a tag the check's rule lets through, or null for anything else. */
+export function refFor(tag) {
+  if (tagRefusal(tag) !== null || !Object.hasOwn(REFS, tag)) return null;
+  return REFS[tag];
+}
 
 const base64url = (data) => Buffer.from(data).toString("base64url");
 
@@ -99,26 +107,36 @@ function asApp(token) {
   };
 }
 
-/** Where v1 points on GitHub, from `git ls-remote`'s lines. A tag that names a tag object is read through to its commit. */
-export function v1From(lsRemote) {
+/** Where the tag `ref` points on GitHub, from `git ls-remote`'s lines. A tag that names a tag object is read through to its commit. */
+export function tagFrom(lsRemote, ref) {
   let direct = null;
   let peeled = null;
   for (const line of String(lsRemote).split("\n")) {
-    const [sha, ref] = line.trim().split(/\s+/);
+    const [sha, name] = line.trim().split(/\s+/);
     if (!COMMIT.test(sha ?? "")) continue;
-    if (ref === REF) direct = sha;
-    if (ref === REF + "^{}") peeled = sha;
+    if (name === ref) direct = sha;
+    if (name === ref + "^{}") peeled = sha;
   }
   return peeled ?? direct;
 }
 
-function v1OnGitHub(cwd, app) {
-  const r = git(cwd, ["ls-remote", app.remote, REF, REF + "^{}"], app.env);
-  if (!r.ok) throw new Refused("git could not read v1 from GitHub. Run the job again.");
-  return v1From(r.out);
+function tagOnGitHub(cwd, app, tag, ref) {
+  const r = git(cwd, ["ls-remote", app.remote, ref, ref + "^{}"], app.env);
+  if (!r.ok) throw new Refused("git could not read " + tag + " from GitHub. Run the job again.");
+  return tagFrom(r.out, ref);
+}
+
+/** What the move writes on the run's page once the tag is read back at the commit. */
+export function moveSummary({ tag, before, after }) {
+  return ["### " + tag + " moved", "", "| | |", "| --- | --- |", "| " + tag + " before | " + (before ? "`" + before + "`" : "no " + tag) + " |", "| " + tag + " after | `" + after + "` |"];
 }
 
 async function main() {
+  // First, before any setting is read or any token made: the tag, by the check's own rule.
+  const tag = process.env.TAG ?? "";
+  const ref = refFor(tag);
+  if (ref === null) throw new Refused(tagRefusal(tag));
+
   const commit = process.env.COMMIT ?? "";
   const cwd = process.cwd();
   const appId = (process.env.V1_MOVER_APP_ID ?? "").trim();
@@ -133,26 +151,26 @@ async function main() {
   const token = await installationToken(appId, privateKey, process.env.GITHUB_REPOSITORY);
   const app = asApp(token);
 
-  const before = v1OnGitHub(cwd, app);
-  // One ref, by its full name. Forced, because v1 is a tag that moves.
-  const pushed = git(cwd, ["push", "--force", "--porcelain", app.remote, commit + ":" + REF], app.env);
+  const before = tagOnGitHub(cwd, app, tag, ref);
+  // One ref, by its full name: the checked tag's. Forced, because it is a tag that moves.
+  const pushed = git(cwd, ["push", "--force", "--porcelain", app.remote, commit + ":" + ref], app.env);
   if (!pushed.ok) {
     const said = (pushed.err + "\n" + pushed.out).split("\n").filter((l) => /^remote:|^!|error/.test(l)).slice(0, 6).join(" / ");
-    throw new Refused("GitHub refused to move v1" + (said ? ": " + said : ".") + " v1 is where it was.");
+    throw new Refused("GitHub refused to move " + tag + (said ? ": " + said : ".") + " " + tag + " is where it was.");
   }
-  const after = v1OnGitHub(cwd, app);
-  if (after !== commit) throw new Refused("v1 was pushed, but GitHub now says it points at " + (after ?? "nothing") + ", not " + commit + ". Look at the tag before anything else is moved.");
+  const after = tagOnGitHub(cwd, app, tag, ref);
+  if (after !== commit) throw new Refused(tag + " was pushed, but GitHub now says it points at " + (after ?? "nothing") + ", not " + commit + ". Look at the tag before anything else is moved.");
 
-  const lines = ["### v1 moved", "", "| | |", "| --- | --- |", "| Before | " + (before ? "`" + before + "`" : "no v1") + " |", "| After | `" + after + "` |"];
-  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
-  console.log("v1 moved from " + (before ?? "nothing") + " to " + after + ".");
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, moveSummary({ tag, before, after }).join("\n") + "\n");
+  console.log(tag + " moved from " + (before ?? "nothing") + " to " + after + ".");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((err) => {
-    const why = err instanceof Refused ? err.message : "The move stopped before it was done. Check where v1 points, then run it again.";
-    console.log("::error title=v1 was not moved::" + why);
-    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### v1 was not moved\n\n" + why + "\n");
+    const why = err instanceof Refused ? err.message : "The move stopped before it was done. Check where the tag points, then run it again.";
+    const title = notMoved(process.env.TAG);
+    console.log("::error title=" + title + "::" + why);
+    if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, "### " + title + "\n\n" + why + "\n");
     process.exitCode = 1;
   });
 }

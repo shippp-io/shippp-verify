@@ -1,26 +1,31 @@
-# Moves the tag v1, which every project's CI calls this repository at, to one
-# exact commit. The owner starts it and the owner approves it.
+# Moves one tag, v1 or its practice tag v1-drill, to one exact commit. v1 is
+# the tag every project's CI calls this repository at; v1-drill is called by
+# nobody, and a practice run moves it by the same path. The owner starts it
+# and the owner approves it.
 #
 # Started only by hand: Actions, Move v1, Run workflow, with "Use workflow
-# from" left on main and the full commit pasted in. Never by a push, a timer,
-# a pull request or a request to the API.
+# from" left on main, the tag picked (v1-drill unless changed) and the full
+# commit pasted in. Never by a push, a timer, a pull request or a request to
+# the API.
 #
 #   check  reads, and moves nothing. It refuses first unless the run was
-#          started from main. Then the commit has to be written in full, be
-#          in this repository, be on main, and have passed this repository's
-#          own tests (self-test.yml, job `test`) in a run for a push to main.
-#          It writes the commit, its subject, author and date, the passing
-#          run, and v1 before and after, on this run's page.
+#          started from main, then unless the tag is exactly v1 or v1-drill.
+#          Then the commit has to be written in full, be in this repository,
+#          be on main, and have passed this repository's own tests
+#          (self-test.yml, job `test`) in a run for a push to main. It writes
+#          the tag, the commit, its subject, author and date, the passing
+#          run, and the tag before and after, on this run's page.
 #
 #   move   runs only for a run started from main, and waits for the owner's
-#          approval in the move-v1 environment. Then it signs in as the one
-#          GitHub App the tag rule lets move v1, checks once more that the
-#          commit is on main, pushes that commit to refs/tags/v1 and nothing
-#          else, and reads v1 back from GitHub.
+#          approval in the move-v1 environment. Then it checks the tag again,
+#          signs in as the one GitHub App the tag rule lets move v1 and
+#          v1-drill, checks once more that the commit is on main, pushes that
+#          commit to that one tag and nothing else, and reads the tag back
+#          from GitHub.
 #
-# The repository's tag rule refuses every other way of moving v1.
+# The repository's tag rule refuses every other way of moving either tag.
 name: move-v1
-run-name: Move v1 to ${{ inputs.commit }}
+run-name: Move ${{ inputs.tag }} to ${{ inputs.commit }}
 
 on:
   workflow_dispatch:
@@ -29,6 +34,14 @@ on:
         description: The full 40-character commit on main to move v1 to
         required: true
         type: string
+      tag:
+        description: "The tag to move: v1-drill for a practice run, v1 for the real one"
+        required: true
+        type: choice
+        default: v1-drill
+        options:
+          - v1-drill
+          - v1
 
 # Nothing, unless a job says otherwise.
 permissions: {}
@@ -48,21 +61,23 @@ jobs:
       actions: read
     outputs:
       commit: ${{ steps.check.outputs.commit }}
+      tag: ${{ steps.check.outputs.tag }}
     steps:
       # Every commit and every tag: whether the commit is on main, and where
-      # v1 points now, are read here. The scripts that run are main's own.
+      # the tag points now, are read here. The scripts that run are main's own.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # The commit and the branch the run was started from reach the script
-      # as values, never as text of the command.
-      - name: The run is from main, and the commit is on main and passed the tests
+      # The commit, the tag and the branch the run was started from reach the
+      # script as values, never as text of the command.
+      - name: The run is from main, the tag is v1 or v1-drill, and the commit is on main and passed the tests
         id: check
         env:
           RUN_REF: ${{ github.ref }}
           COMMIT: ${{ inputs.commit }}
+          TAG: ${{ inputs.tag }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node .github/move-v1/check.mjs
 
@@ -82,9 +97,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Move v1 to the commit
+      # The commit and the tag the check passed on, not the run's inputs.
+      - name: Move the tag to the commit
         env:
           COMMIT: ${{ needs.check.outputs.commit }}
+          TAG: ${{ needs.check.outputs.tag }}
           V1_MOVER_APP_ID: ${{ vars.V1_MOVER_APP_ID }}
           V1_MOVER_PRIVATE_KEY: ${{ secrets.V1_MOVER_PRIVATE_KEY }}
         run: node .github/move-v1/move.mjs

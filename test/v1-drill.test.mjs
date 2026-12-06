@@ -119,6 +119,17 @@ test("with no tag rule, the drill fails red, says the rule is missing, and puts 
   assert.equal(git(repo.origin, "rev-parse", "refs/tags/v1-drill"), repo.first);
 });
 
+test("wherever v1-drill points, even main's newest commit, the drill reads it there, tries to move it, and puts it back there", () => {
+  // A practice run of Move v1 can leave v1-drill at any commit on main.
+  const repo = repository({ drill: null });
+  git(repo.checkout, "push", "-q", "origin", repo.second + ":refs/tags/v1-drill");
+  const run = runDrill(repo.checkout);
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /Moving v1-drill went through\. The tag rule is missing/);
+  assert.ok(run.out.includes("v1-drill was put back at " + repo.second + "."), run.out);
+  assert.equal(git(repo.origin, "rev-parse", "refs/tags/v1-drill"), repo.second);
+});
+
 test("a push refused for another reason than a repository rule is not counted as the rule holding", () => {
   // A remote that refuses every push to a tag, in words of its own and not
   // GitHub's: the drill cannot tell that from a network fault, so it fails.
