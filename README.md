@@ -195,6 +195,8 @@ first push is.
   own verdict: the test adds a detector to the scanner's settings, and the
   scanner asks a server on the same machine whether what it found works.
 - `test/workflow-shape.test.mjs` holds each job to what it is allowed.
+- `test/move-v1.test.mjs` and `test/v1-drill.test.mjs` hold the workflow that
+  moves v1, and its fire drill: see "How v1 moves".
 
 Where each part of the scan's tests can run:
 
@@ -216,3 +218,45 @@ a real, working credential in a test.
 A project calls a tag (`@v1`). Shippp accepts results only from the tags it
 lists, so a change here reaches nobody until a tag is moved or added and
 Shippp's list names it.
+
+## How v1 moves
+
+One way, `.github/workflows/move-v1.yml`. The owner starts it, and the owner
+approves it.
+
+1. **The owner starts it.** In this repository's Actions tab, the owner
+   clicks **Move v1**, then **Run workflow**, leaves **Use workflow from** on
+   `main`, pastes the full 40-character commit on `main` into `commit`, and
+   runs it. Nothing else starts it: no push, timer or pull request.
+2. **The first job checks it.** The `check` job moves nothing. It refuses
+   first unless the run was started from `main`. Then the commit must be 40
+   lowercase hexadecimal characters, be in this repository, be on `main`,
+   and have passed this repository's tests (`self-test.yml`, job `test`) in a
+   run for a push to `main`. Otherwise the run stops there, saying what to
+   do, and there is nothing to approve. When it passes, the run, named
+   `Move v1 to <commit>`, shows the commit, its subject, author and date, the
+   CI run in which its tests passed, and where v1 points now and will point
+   after.
+3. **The owner approves it.** The `move` job runs only for a run started from
+   `main`, and waits in the `move-v1` environment. The owner clicks **Review
+   deployments**, ticks `move-v1` and approves.
+4. **The second job moves v1 and reads it back.** The `move` job signs in as
+   the one GitHub App the tag rule lets move v1, with a token for this
+   repository alone that can write its contents and nothing else and is
+   hidden from the log. It checks again that the commit is on `main`, pushes
+   it to `refs/tags/v1` and no other ref, reads v1 back from GitHub, and fails
+   unless v1 is that commit.
+
+- **What else can move v1.** Nothing. A tag rule refuses every other mover:
+  creating, moving and deleting `v1` and `v1-drill` is refused to everyone
+  but that app, and the app's key is given only to the `move` job, only after
+  approval.
+- **The fire drill.** `.github/workflows/v1-drill.yml`, once a week and by
+  hand, tries to move `v1-drill` and to delete it with the run's own token.
+  It passes only when GitHub refuses both under a repository rule. If either
+  goes through, it puts `v1-drill` back and fails, saying the rule is missing.
+
+`test/move-v1.test.mjs` and `test/v1-drill.test.mjs` hold the scripts and the
+workflows to this. What they cannot show is GitHub's side: its answers to the
+API calls, the environment waiting for the owner, and the rule refusing
+everyone else. Only a run on GitHub shows those.

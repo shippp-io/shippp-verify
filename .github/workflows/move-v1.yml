@@ -1,0 +1,90 @@
+# Moves the tag v1, which every project's CI calls this repository at, to one
+# exact commit. The owner starts it and the owner approves it.
+#
+# Started only by hand: Actions, Move v1, Run workflow, with "Use workflow
+# from" left on main and the full commit pasted in. Never by a push, a timer,
+# a pull request or a request to the API.
+#
+#   check  reads, and moves nothing. It refuses first unless the run was
+#          started from main. Then the commit has to be written in full, be
+#          in this repository, be on main, and have passed this repository's
+#          own tests (self-test.yml, job `test`) in a run for a push to main.
+#          It writes the commit, its subject, author and date, the passing
+#          run, and v1 before and after, on this run's page.
+#
+#   move   runs only for a run started from main, and waits for the owner's
+#          approval in the move-v1 environment. Then it signs in as the one
+#          GitHub App the tag rule lets move v1, checks once more that the
+#          commit is on main, pushes that commit to refs/tags/v1 and nothing
+#          else, and reads v1 back from GitHub.
+#
+# The repository's tag rule refuses every other way of moving v1.
+name: move-v1
+run-name: Move v1 to ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The full 40-character commit on main to move v1 to
+        required: true
+        type: string
+
+# Nothing, unless a job says otherwise.
+permissions: {}
+
+# One move at a time. A move under way is never cancelled by the next run.
+concurrency:
+  group: move-v1
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # To read the self-test runs and their jobs.
+      actions: read
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+    steps:
+      # Every commit and every tag: whether the commit is on main, and where
+      # v1 points now, are read here. The scripts that run are main's own.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The commit and the branch the run was started from reach the script
+      # as values, never as text of the command.
+      - name: The run is from main, and the commit is on main and passed the tests
+        id: check
+        env:
+          RUN_REF: ${{ github.ref }}
+          COMMIT: ${{ inputs.commit }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/move-v1/check.mjs
+
+  move:
+    needs: check
+    # Never for a run started from another branch or a tag.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # The owner is its only reviewer, and approving is the move.
+    environment: move-v1
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Move v1 to the commit
+        env:
+          COMMIT: ${{ needs.check.outputs.commit }}
+          V1_MOVER_APP_ID: ${{ vars.V1_MOVER_APP_ID }}
+          V1_MOVER_PRIVATE_KEY: ${{ secrets.V1_MOVER_PRIVATE_KEY }}
+        run: node .github/move-v1/move.mjs

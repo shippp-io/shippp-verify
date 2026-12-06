@@ -1,0 +1,112 @@
+# The fire drill for the tag rule that guards this repository's release tag.
+#
+# The rule refuses to create, move or delete the release tag and its practice
+# tag, v1-drill, for everyone but the one GitHub App that moves the release
+# tag after the owner's approval. This drill tries both of the other two on
+# the practice tag, with this run's own token, which is no such app, and
+# passes only when GitHub refuses both.
+#
+# If either goes through, the rule is missing or no longer covers the tag:
+# the drill puts v1-drill back where it was and fails, saying so. It touches
+# v1-drill and no other tag.
+name: v1-drill
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Mondays, 06:17 UTC.
+    - cron: "17 6 * * 1"
+
+# Nothing, unless a job says otherwise.
+permissions: {}
+
+jobs:
+  drill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # To try to move and delete the practice tag. The rule is what has to
+      # say no; this token on its own would be let through.
+      contents: write
+    steps:
+      # Every commit and tag, and this run's token kept for git's pushes.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Try to move and delete v1-drill, and expect both refused
+        shell: node {0}
+        run: |
+          const fs = require("fs");
+          const { spawnSync } = require("child_process");
+
+          const REF = "refs/tags/v1-drill";
+          const COMMIT = /^[0-9a-f]{40}$/;
+          const say = (line) => console.log(line);
+          const summary = (text) => {
+            const file = process.env.GITHUB_STEP_SUMMARY;
+            if (file) fs.appendFileSync(file, text + "\n");
+          };
+          const git = (...args) => {
+            const r = spawnSync("git", args, { encoding: "utf8" });
+            return { ok: !r.error && r.status === 0, out: ((r.stdout || "") + "\n" + (r.stderr || "")).trim() };
+          };
+          // GitHub's words when a repository rule refuses a push.
+          const byRule = (out) => /GH013|rule violation/i.test(out);
+
+          /** Where the practice tag points on GitHub, read through to its commit. Null when it is not there. */
+          function where() {
+            const r = git("ls-remote", "origin", REF, REF + "^{}");
+            if (!r.ok) return undefined;
+            let direct = null;
+            let peeled = null;
+            for (const line of r.out.split("\n")) {
+              const [sha, ref] = line.trim().split(/\s+/);
+              if (!COMMIT.test(sha || "")) continue;
+              if (ref === REF) direct = sha;
+              if (ref === REF + "^{}") peeled = sha;
+            }
+            return peeled || direct;
+          }
+
+          function fail(why) {
+            say("::error title=The tag rule did not hold::" + why);
+            summary("### Fire drill failed\n\n" + why);
+            process.exitCode = 1;
+          }
+
+          function main() {
+            const at = where();
+            if (at === undefined) return fail("git could not read v1-drill from GitHub, so nothing was tried. Run the drill again.");
+            if (at === null) return fail("v1-drill does not exist. Create it once, before the tag rule is set, at the commit the release tag was at; the rule then refuses it to everyone but the app.");
+
+            // Another commit to try to move it to: main's newest, or the one before it.
+            const head = git("rev-parse", "HEAD").out;
+            const parent = git("rev-parse", "--verify", "--quiet", at + "^").out;
+            const other = [head, parent].find((c) => COMMIT.test(c) && c !== at);
+            if (!other) return fail("There is no other commit to try to move v1-drill to. Run the drill again once main has moved on.");
+
+            const moved = git("push", "--force", "origin", other + ":" + REF);
+            if (moved.ok) git("push", "--force", "origin", at + ":" + REF);
+            const deleted = git("push", "origin", ":" + REF);
+            if (deleted.ok) git("push", "origin", at + ":" + REF);
+            const after = where();
+
+            const lines = [];
+            if (moved.ok) lines.push("Moving v1-drill went through. The tag rule is missing, or does not cover v1-drill, or this run's token may bypass it.");
+            else if (!byRule(moved.out)) lines.push("Moving v1-drill failed, but not with GitHub's word for a repository rule, so the drill cannot say the rule refused it: " + moved.out.split("\n").slice(0, 4).join(" / "));
+            if (deleted.ok) lines.push("Deleting v1-drill went through. The tag rule is missing, or does not cover v1-drill, or this run's token may bypass it.");
+            else if (!byRule(deleted.out)) lines.push("Deleting v1-drill failed, but not with GitHub's word for a repository rule, so the drill cannot say the rule refused it: " + deleted.out.split("\n").slice(0, 4).join(" / "));
+            if (after !== at) lines.push("v1-drill is not back where it was: it was " + at + " and is now " + (after || "gone") + ". Put it back by hand.");
+            else if (moved.ok || deleted.ok) lines.push("v1-drill was put back at " + at + ".");
+
+            if (lines.length > 0) return fail(lines.join(" "));
+            say("The tag rule held: moving v1-drill and deleting it were both refused, and it still points at " + at + ".");
+            summary("### Fire drill passed\n\nMoving `v1-drill` and deleting it were both refused by the repository's rules. It still points at `" + at + "`.");
+          }
+
+          try {
+            main();
+          } catch {
+            fail("The drill stopped before it had an answer. Run it again.");
+          }
