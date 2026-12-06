@@ -9,7 +9,7 @@
 // The step's script is taken out of verify.yml as GitHub would hand it to
 // Node, written to a file of its own, and run as a separate process, with the
 // command's output in the runner's temporary folder, written in the shape
-// `npx shippp-governance quality --json` prints it.
+// `npx --no-install @shippp-io/governance quality --json` prints it.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -47,7 +47,7 @@ function stepScript() {
 
 const SCRIPT = stepScript();
 
-/** What `npx shippp-governance quality --json` prints, as the command writes it. */
+/** What `npx --no-install @shippp-io/governance quality --json` prints, as the command writes it. */
 function printed(over = {}) {
   return {
     formula: 1,
@@ -169,16 +169,20 @@ test("cuts a long first line to what Shippp takes", async () => {
   assert.equal(decoded(run.handed).figures.tests.reason, "x".repeat(200));
 });
 
-test("hands on nothing, and says so, when the command left no output", async () => {
-  const run = await runStep(null);
-  assert.equal(run.code, 0, run.out);
-  assert.equal(decoded(run.handed), null);
-  assert.match(run.out, /^::warning title=Shippp::The measure left no figures to read\. The step above says why\.$/m);
+// The step that runs the measure is red, in words, when it left nothing that
+// reads as JSON (test/result-or-red.test.mjs). A missing result is said once,
+// there, so this step says nothing more.
+test("hands on nothing, and says nothing more, when the command left no output or none that reads as JSON", async () => {
+  for (const text of [null, "", "not json"]) {
+    const run = await runStep(text);
+    assert.equal(run.code, 0, run.out);
+    assert.equal(decoded(run.handed), null);
+    assert.doesNotMatch(run.out, /::(warning|error)/, String(text));
+  }
 });
 
 test("hands on nothing when what the command printed is not what it prints", async () => {
   const odd = [
-    "not json",
     JSON.stringify(printed({ formula: "1" })),
     JSON.stringify(printed({ figures: { ...printed().figures, lines: -1 } })),
     JSON.stringify(printed({ figures: { ...printed().figures, duplicatedPercent: 140 } })),
