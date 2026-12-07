@@ -41,7 +41,7 @@ never on a push. They measure how well the app is built, and decide nothing
 about any commit:
 
 - **quality** checks out the code, installs it and runs
-  `npx shippp-governance quality --json`, the command a founder can run on
+  `npx --no-install @shippp-io/governance quality --json`, the command a founder can run on
   their own machine. The project's code runs in this job, so it has no way to
   ask GitHub for an identity token. It hands on the formula version and the
   figures and nothing else: not the list of files it measured, and, where a
@@ -55,6 +55,16 @@ about any commit:
   them, the job fails and says why in Shippp's words.
 
 Neither runs while Shippp is off: the measure waits for `plan`'s word.
+
+## A Shippp step with no result is red
+
+The step that runs the check, in `verify`, and the step that runs the
+measure, in `quality`, are red when Shippp leaves no result, or an empty one,
+saying "Shippp left no result". A command that did nothing has checked
+nothing, so it can no longer pass. Before 0.20.6, Shippp's package could do
+exactly that on a Linux or macOS runner. A project on an older release
+updates with `node node_modules/@shippp-io/governance/dist/cli.js update`,
+then commits and pushes what it changes.
 
 ## While Shippp is off
 
@@ -194,6 +204,10 @@ first push is.
   runs and is in no file here. A credential "found working" is the scanner's
   own verdict: the test adds a detector to the scanner's settings, and the
   scanner asks a server on the same machine whether what it found works.
+- `test/result-or-red.test.mjs` is the fire drill for a step with no result:
+  it runs the check's step and the measure's step with bash, with Shippp's
+  command swapped for real programs that do nothing, write a result, fail
+  without one, or write an empty file, and holds each to red or green.
 - `test/workflow-shape.test.mjs` holds each job to what it is allowed.
 - `test/move-v1.test.mjs` and `test/v1-drill.test.mjs` hold the workflow that
   moves v1, and its fire drill: see "How v1 moves".

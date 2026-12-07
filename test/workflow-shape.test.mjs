@@ -45,14 +45,14 @@ const QUALITY_REPORT = job("quality-report");
 test("read the real file, and found the seven jobs whole", () => {
   assert.ok(QUALITY.length > 1500, "quality");
   assert.ok(QUALITY_REPORT.length > 3000, "quality-report");
-  assert.match(QUALITY, /shippp-governance quality --json/);
+  assert.match(QUALITY, /@shippp-io\/governance quality --json/);
   assert.match(QUALITY_REPORT, /shell: node \{0\}/);
   assert.ok(STARTED.length > 1500, "started");
   assert.ok(PLAN.length > 1500, "plan");
   assert.ok(VERIFY.length > 800, "verify");
   assert.ok(SCAN.length > 2000, "scan");
   assert.ok(APPROVED.length > 2000, "approved");
-  assert.match(VERIFY, /shippp-governance verify --all/);
+  assert.match(VERIFY, /@shippp-io\/governance verify --all/);
   assert.match(SCAN, /docker run/);
   assert.match(APPROVED, /shell: node \{0\}/);
   assert.doesNotMatch(VERIFY, /shell: node \{0\}/);
@@ -258,7 +258,7 @@ test("the app's test settings reach the one step that runs the check, and nothin
   assert.equal(holding.length, 1);
   assert.match(holding[0], /^ {6}- name: Every layer of the Shippp check\n/);
   assert.match(holding[0], /^ {10}SHIPPP_APP_ENV: \$\{\{ secrets\.SHIPPP_APP_ENV \}\}$/m);
-  assert.match(holding[0], /shippp-governance verify --all/);
+  assert.match(holding[0], /@shippp-io\/governance verify --all/);
   // An expression is a value in `env`, never text of a script: a secret
   // written into a script is printed by the shell that runs it.
   const scripts = VERIFY.split("\n").filter((l) => /^ {10}/.test(l) && !/^ {10}[A-Z_]+: /.test(l));
@@ -365,7 +365,7 @@ test("the job that measures runs the project's code, and cannot ask GitHub for a
   // The mutation tool the measure fetches needs Node 22 or later.
   assert.match(QUALITY, /node-version: 22\n/);
   // The command the project installed, never one fetched by name.
-  for (const line of QUALITY.match(/npx [^\n]*/g)) assert.match(line, /^npx --no-install shippp-governance quality --json /, line);
+  for (const line of QUALITY.match(/npx [^\n]*/g)) assert.match(line, /^npx --no-install @shippp-io\/governance quality --json /, line);
   assert.match(QUALITY, /\n {4}timeout-minutes: 60\n/);
   assert.match(QUALITY, /--minutes=40 /);
 });
@@ -410,4 +410,49 @@ test("the job that sends a build quality measurement holds a token and runs noth
   const scripts = QUALITY_REPORT.split("\n").filter((l) => l.startsWith("          ") && !/^ {10}[A-Z_]+: /.test(l));
   assert.ok(scripts.length > 100);
   assert.ok(scripts.every((l) => !l.includes("${{")), "no expression is written into a script");
+});
+
+test("every npx in every workflow runs Shippp's own package or the browser tool, as installed, and nothing else", () => {
+  // Shippp's package is `@shippp-io/governance`, in Shippp's own npm scope.
+  // A name in any other scope, or no scope, is someone else's package, and
+  // without --no-install npx would fetch it from the registry and run it.
+  const dir = path.join(HERE, "../.github/workflows");
+  const files = fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f));
+  assert.ok(files.includes("verify.yml"));
+  const seen = [];
+  for (const file of files) {
+    const code = fs
+      .readFileSync(path.join(dir, file), "utf8")
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n");
+    for (const at of code.matchAll(/\bnpx\b[^\n]*/g)) {
+      const line = at[0];
+      seen.push(file + ": " + line);
+      assert.match(line, /^npx --no-install (@shippp-io\/governance|playwright) /, file + ": " + line);
+    }
+    // The bare scope is not Shippp's: never named, in any form.
+    assert.doesNotMatch(code, /@shippp\//, file);
+  }
+  // The check, the measure and the browser: three, and the two of Shippp's
+  // are in its scope.
+  assert.equal(seen.length, 3, seen.join("\n"));
+  assert.equal(seen.filter((l) => l.includes("npx --no-install @shippp-io/governance ")).length, 2, seen.join("\n"));
+});
+
+test("the check and the measure scripts are handed paths through the environment, never as expressions", () => {
+  // The two steps that start Shippp read where to write from RUNNER_TEMP,
+  // which the runner sets, and from nothing written into the script.
+  for (const [one, name] of [
+    [VERIFY, "Every layer of the Shippp check"],
+    [QUALITY, "Measure how well the app is built"],
+  ]) {
+    const part = one.split(/\n(?= {6}- )/).find((p) => p.startsWith(`      - name: ${name}\n`));
+    assert.ok(part, name);
+    const script = part.slice(part.indexOf("        run: |\n"));
+    assert.ok(script.length > 200, name);
+    assert.doesNotMatch(script, /\$\{\{/, name);
+    assert.match(script, /"\$RUNNER_TEMP\/shippp-(report|quality)\.json"/, name);
+  }
 });

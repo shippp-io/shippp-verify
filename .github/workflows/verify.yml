@@ -413,6 +413,12 @@ jobs:
       # is a provider's live key, and leaves their values out of what it
       # writes. A project that has not filled it hands on an empty value, and
       # the check runs as it does without one.
+      #
+      # The step is red unless the check left its result. A check that ended
+      # well and wrote nothing has checked nothing, so a missing or empty
+      # result fails here, in words, whatever the check's own exit was. A
+      # result that is there keeps the check's own exit: a check that failed
+      # is red, and its result is still handed on below.
       - name: Every layer of the Shippp check
         id: check
         env:
@@ -420,17 +426,23 @@ jobs:
           SHIPPP_APP_ENV: ${{ secrets.SHIPPP_APP_ENV }}
           SHIPPP_REPORT: "off"
           SHIPPP_VERIFY_DATABASE_URL: postgresql://shippp:shippp@localhost:5432/shippp_verify
-        run: npx --no-install shippp-governance verify --all --ci-report="$RUNNER_TEMP/shippp-report.json"
+        run: |
+          status=0
+          npx --no-install @shippp-io/governance verify --all --ci-report="$RUNNER_TEMP/shippp-report.json" || status=$?
+          if [ ! -s "$RUNNER_TEMP/shippp-report.json" ]; then
+            echo "::error title=Shippp left no result::The Shippp check ended without writing its result, so this commit was not checked and cannot be approved. Its lines above say why, if it printed any. A project whose Shippp is older than 0.20.6 can start the check and have it do nothing: run node node_modules/@shippp-io/governance/dist/cli.js update in the project, commit what it changes, and push."
+            exit 1
+          fi
+          exit "$status"
 
       # Whatever the check found, including a failure: that is a result too.
+      # A missing result was said, in red, by the step above.
       - name: Hand the result to the next job
         id: hand-on
         if: always()
         run: |
           if [ -s "$RUNNER_TEMP/shippp-report.json" ]; then
             echo "report=$(base64 -w0 "$RUNNER_TEMP/shippp-report.json")" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning title=Shippp::The layer check left no result. The step above says why."
           fi
 
   scan:
@@ -1044,8 +1056,19 @@ jobs:
       # it names; nothing is added to the project. The figures and the score
       # go to a file in the runner's temporary folder, which the next step
       # reads; the list of files measured stays there.
+      #
+      # The step is red unless the measure left figures that read as JSON. A
+      # measure that ended well and printed nothing has measured nothing.
+      # Figures that are there keep the measure's own exit.
       - name: Measure how well the app is built
-        run: npx --no-install shippp-governance quality --json --minutes=40 > "$RUNNER_TEMP/shippp-quality.json"
+        run: |
+          status=0
+          npx --no-install @shippp-io/governance quality --json --minutes=40 > "$RUNNER_TEMP/shippp-quality.json" || status=$?
+          if ! node -e 'try { JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }' "$RUNNER_TEMP/shippp-quality.json"; then
+            echo "::error title=Shippp left no result::The Shippp measure ended without writing its figures, so nothing was measured and nothing is sent. Its lines above say why, if it printed any. A project whose Shippp is older than 0.20.6 can start the measure and have it do nothing: run node node_modules/@shippp-io/governance/dist/cli.js update in the project, commit what it changes, and push."
+            exit 1
+          fi
+          exit "$status"
 
       # Only these leave this job: the formula version and the figures, each
       # checked to be what the measure prints, and the reason a part has no
@@ -1103,7 +1126,7 @@ jobs:
             try {
               measured = JSON.parse(fs.readFileSync(file, "utf8"));
             } catch {
-              say("::warning title=Shippp::The measure left no figures to read. The step above says why.");
+              // Nothing to keep. The step above said so, in red.
               return;
             }
             const formula = measured && Number.isInteger(measured.formula) ? measured.formula : null;
